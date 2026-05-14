@@ -1,0 +1,107 @@
+================================================================
+PHÂN TÍCH BÀI TẬP: LỌC SẢN PHẨM THEO GIÁ
+================================================================
+
+PHẦN 1 - PHÂN TÍCH LOGIC
+----------------------------------------------------------------
+
+HAI ĐIỂM SAI SÓT TRONG DERIVED QUERY:
+
+--- Lỗi 1: Dùng "LessThan" thay vì "LessThanEqual" ---
+
+Tên hàm hiện tại:
+    findByCategoryAndPriceLessThan(String category, Double maxPrice)
+
+Câu SQL tương đương được sinh ra:
+    WHERE category = ? AND price < maxPrice
+
+Quy tắc nghiệp vụ yêu cầu:
+    Giá bán NHỎ HƠN HOẶC BẰNG mức giá khách hàng nhập (price <= maxPrice)
+
+"LessThan" trong Spring Data JPA chỉ ánh xạ toán tử "<" (nhỏ hơn thuần túy),
+bỏ sót trường hợp bằng nhau. Phải dùng "LessThanEqual" để ánh xạ "<=".
+
+
+--- Lỗi 2: Thiếu điều kiện lọc "stockQuantity > 0" ---
+
+Tên hàm hiện tại không có bất kỳ điều kiện nào liên quan đến tồn kho,
+dẫn đến việc trả về cả sản phẩm đã hết hàng (stockQuantity = 0).
+
+Quy tắc nghiệp vụ yêu cầu:
+    Bắt buộc phải còn hàng trong kho (stockQuantity > 0)
+
+Phải bổ sung "AndStockQuantityGreaterThan" vào tên hàm để Spring Data JPA
+tự động sinh thêm điều kiện "AND stock_quantity > 0" vào câu truy vấn.
+
+
+----------------------------------------------------------------
+TEST CASE CHỨNG MINH CODE CŨ TRẢ VỀ SAI KẾT QUẢ
+----------------------------------------------------------------
+
+Giả sử bảng Product có 3 bản ghi sau:
+
++----+-----------+------------+-------+---------+---------------+
+| ID | name      | category   | price | stock   | Kỳ vọng hiển |
+|    |           |            |       | Quantity| thị hay không |
++----+-----------+------------+-------+---------+---------------+
+|  1 | iPhone 14 | Điện thoại | 9.5tr |    5    | Có (✓)        |
+|  2 | Samsung S | Điện thoại | 10tr  |    3    | Có (✓)        |
+|  3 | Oppo A78  | Điện thoại | 8tr   |    0    | Không (hết hàng)|
++----+-----------+------------+-------+---------+---------------+
+
+Người dùng lọc: category = "Điện thoại", maxPrice = 10.000.000
+
+Kết quả CODE CŨ trả về (SAI):
+    → ID 1: iPhone 14  (price 9.5tr < 10tr)  ← trả về ✓ (đúng)
+    → ID 2: Samsung S  (price 10tr = 10tr)   ← KHÔNG trả về ✗ (sai - lỗi 1)
+    → ID 3: Oppo A78   (price 8tr < 10tr)    ← trả về ✓ (sai - lỗi 2, hết hàng)
+
+Kết quả ĐÚNG phải là:
+    → ID 1: iPhone 14  ← hiển thị (còn hàng, giá <= 10tr)
+    → ID 2: Samsung S  ← hiển thị (còn hàng, giá = 10tr đúng bằng ngưỡng)
+    → ID 3: Oppo A78   ← KHÔNG hiển thị (hết hàng dù giá hợp lệ)
+
+
+================================================================
+PHẦN 2 - THỰC THI: VIẾT LẠI PHƯƠNG THỨC ĐÚNG
+================================================================
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+import java.util.List;
+
+@Repository
+public interface ProductRepository extends JpaRepository<Product, Long> {
+
+    // Phương thức ĐÃ SỬA - đúng quy tắc nghiệp vụ
+    List<Product> findByCategoryAndPriceLessThanEqualAndStockQuantityGreaterThan(
+        String category,
+        Double maxPrice,
+        Integer stockQuantity
+    );
+}
+
+Cách gọi trong Service:
+    repository.findByCategoryAndPriceLessThanEqualAndStockQuantityGreaterThan(
+        "Điện thoại",
+        10_000_000.0,
+        0           // stockQuantity > 0
+    );
+
+Câu SQL tương đương được Spring Data JPA sinh ra:
+    SELECT * FROM product
+    WHERE category = 'Điện thoại'
+      AND price <= 10000000
+      AND stock_quantity > 0
+
+
+----------------------------------------------------------------
+GIẢI THÍCH TỪNG KEYWORD ĐÃ SỬA
+----------------------------------------------------------------
+
+Keyword cũ               → Keyword mới                  Lý do
+-----------------------    ----------------------------  ------------------
+PriceLessThan            → PriceLessThanEqual           Sửa "<" thành "<="
+(không có điều kiện kho) → AndStockQuantityGreaterThan  Bổ sung lọc tồn kho
+
+================================================================
